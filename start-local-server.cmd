@@ -1,5 +1,4 @@
 @echo off
-cd /d C:\Users\willi\Desktop\dev\lyceeinventorymanager
-set PATH=C:\Users\willi\Desktop\dev\lyceeinventorymanager\.tools\node-v22.14.0-win-x64;%PATH%
+cd /d "%~dp0"
 title Lycee Inventory Server
-.\.tools\node-v22.14.0-win-x64\node.exe src\server.js
+node src\server.js

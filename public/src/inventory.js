@@ -1,3 +1,18 @@
+const {
+  cardMatchesFilters,
+  compareNumericStrings,
+  compareRarity,
+  downloadCsv,
+  enrichCard,
+  getSelectedValues,
+  loadInventoryWithMigration,
+  mergeInventory,
+  parseCsv,
+  renderCardMarkup,
+  saveCardCount,
+  setOptions
+} = window.Lycee;
+
 const inventoryList = document.getElementById('inventory-list');
 const inventorySummary = document.getElementById('inventory-summary');
 const inventorySearch = document.getElementById('inventory-search');
@@ -5,7 +20,10 @@ const elementFilter = document.getElementById('inventory-element');
 const rarityFilter = document.getElementById('inventory-rarity');
 const seriesFilter = document.getElementById('inventory-series');
 const boosterFilter = document.getElementById('inventory-booster');
+const categoryFilter = document.getElementById('inventory-category');
 const costFilter = document.getElementById('inventory-cost');
+const exportButton = document.getElementById('export-inventory');
+const importInput = document.getElementById('import-inventory');
 const textModal = document.getElementById('text-modal');
 const textModalTitle = document.getElementById('text-modal-title');
 const textModalId = document.getElementById('text-modal-id');
@@ -17,212 +35,69 @@ const filterContainers = [
   rarityFilter,
   seriesFilter,
   boosterFilter,
+  categoryFilter,
   costFilter
 ];
 
 let ownedCards = [];
+let inventoryCounts = {};
 
-fetch('/api/cards', { cache: 'no-store' })
-  .then(res => res.json())
-  .then(cards => {
-    ownedCards = cards
-      .map(card => {
-        const count = parseInt(localStorage.getItem(card.id), 10) || 0;
-        return {
-          ...card,
-          count,
-          series: extractSeries(card),
-          booster: card.version || '',
-          costValue: normalizeCost(card.cost),
-          searchText: `${card.name || ''} ${card.id || ''}`.toLowerCase()
-        };
-      })
-      .filter(card => card.count > 0);
+async function loadInventoryPage() {
+  const [cardsResponse, counts] = await Promise.all([
+    fetch('/api/cards', { cache: 'no-store' }),
+    loadInventoryWithMigration()
+  ]);
 
-    populateFilters(ownedCards);
-    renderInventory();
-  })
-  .catch(error => {
-    inventoryList.textContent = `Error loading inventory: ${error.message}`;
-  });
+  if (!cardsResponse.ok) {
+    throw new Error('Failed to load cards');
+  }
+
+  inventoryCounts = counts;
+  const cards = await cardsResponse.json();
+  ownedCards = cards
+    .map(card => ({
+      ...enrichCard(card),
+      count: inventoryCounts[card.id] || 0
+    }))
+    .filter(card => card.count > 0);
+
+  populateFilters(ownedCards);
+  renderInventory();
+}
 
 function renderInventory() {
   const filteredCards = getFilteredCards();
-  inventoryList.innerHTML = '';
-  const fragment = document.createDocumentFragment();
-
-  filteredCards.forEach(card => {
-    const div = document.createElement('div');
-    div.className = 'card owned';
-    div.innerHTML = `
-      <div class="card-media">
-        <img src="${card.image}" alt="${card.name}" loading="lazy">
-      </div>
-      <div class="card-body">
-        <div class="card-head">
-          <p class="card-id">${card.id}</p>
-          <h3>${card.name}</h3>
-        </div>
-        <p class="card-meta">${formatMeta(card)}</p>
-        <div class="card-text-shell">
-          <pre class="card-text${card.originalTextDisplay ? '' : ' card-text-empty'}">${card.originalTextDisplay || 'No official text cached for this card yet.'}</pre>
-          <button class="text-expand-button secondary-button" type="button" data-card-id="${card.id}">Read Text</button>
-        </div>
-        <div class="card-footer">
-          <label class="owned-field">
-            <span>Owned</span>
-            <input type="number" min="0" max="99" value="${card.count}" onchange="updateInventoryCount('${card.id}', this.value)">
-          </label>
-        </div>
-      </div>
-    `;
-    fragment.appendChild(div);
-  });
-
-  inventoryList.appendChild(fragment);
-  inventorySummary.textContent = `${filteredCards.length} owned card${filteredCards.length === 1 ? '' : 's'} shown`;
+  inventoryList.innerHTML = filteredCards.map(card => renderCardMarkup(card, card.count)).join('');
+  const totalCopies = filteredCards.reduce((sum, card) => sum + card.count, 0);
+  inventorySummary.textContent = `${filteredCards.length} owned card${filteredCards.length === 1 ? '' : 's'} shown, ${totalCopies} total copies`;
 }
 
 function populateFilters(cards) {
-  setOptions(elementFilter, cards.map(card => card.attribute));
+  setOptions(elementFilter, cards.flatMap(card => card.elements));
   setOptions(rarityFilter, cards.map(card => card.rarity), compareRarity);
-  setOptions(seriesFilter, cards.map(card => card.series));
+  setOptions(seriesFilter, cards.flatMap(card => card.seriesCodes));
   setOptions(boosterFilter, cards.map(card => card.booster));
+  setOptions(categoryFilter, cards.map(card => card.category));
   setOptions(costFilter, cards.map(card => card.costValue), compareNumericStrings);
 }
 
-function setOptions(container, values, sorter = compareLocaleJa) {
-  const currentValues = new Set(getSelectedValues(container));
-  const uniqueValues = [...new Set(values.filter(Boolean))].sort(sorter);
-  const summaryLabel = container.dataset.label || 'Options';
-  container.innerHTML = '';
-
-  const details = document.createElement('details');
-  details.className = 'filter-dropdown';
-  if (currentValues.size > 0) {
-    details.open = true;
-  }
-
-  const summary = document.createElement('summary');
-  summary.className = 'filter-summary';
-  summary.textContent = currentValues.size > 0
-    ? `${summaryLabel}: ${Array.from(currentValues).slice(0, 2).join(', ')}${currentValues.size > 2 ? ` +${currentValues.size - 2}` : ''}`
-    : `All ${summaryLabel}`;
-  details.appendChild(summary);
-
-  const list = document.createElement('div');
-  list.className = 'checkbox-list';
-
-  uniqueValues.forEach(value => {
-    const label = document.createElement('label');
-    label.className = 'checkbox-option';
-
-    const input = document.createElement('input');
-    input.type = 'checkbox';
-    input.value = value;
-    input.checked = currentValues.has(value);
-
-    const text = document.createElement('span');
-    text.textContent = value;
-
-    label.appendChild(input);
-    label.appendChild(text);
-    list.appendChild(label);
-  });
-
-  details.appendChild(list);
-  container.appendChild(details);
-}
-
 function getFilteredCards() {
-  const query = inventorySearch.value.trim().toLowerCase();
-  const selectedElements = new Set(getSelectedValues(elementFilter));
-  const selectedRarities = new Set(getSelectedValues(rarityFilter));
-  const selectedSeries = new Set(getSelectedValues(seriesFilter));
-  const selectedBoosters = new Set(getSelectedValues(boosterFilter));
-  const selectedCosts = new Set(getSelectedValues(costFilter));
-
-  return ownedCards.filter(card => {
-    const matchesQuery = !query || card.searchText.includes(query);
-    const matchesElement = selectedElements.size === 0 || selectedElements.has(card.attribute);
-    const matchesRarity = selectedRarities.size === 0 || selectedRarities.has(card.rarity);
-    const matchesSeries = selectedSeries.size === 0 || selectedSeries.has(card.series);
-    const matchesBooster = selectedBoosters.size === 0 || selectedBoosters.has(card.booster);
-    const matchesCost = selectedCosts.size === 0 || selectedCosts.has(card.costValue);
-    return matchesQuery && matchesElement && matchesRarity && matchesSeries && matchesBooster && matchesCost;
-  });
+  return ownedCards.filter(card => cardMatchesFilters(card, {
+    query: inventorySearch.value,
+    elements: new Set(getSelectedValues(elementFilter)),
+    rarities: new Set(getSelectedValues(rarityFilter)),
+    series: new Set(getSelectedValues(seriesFilter)),
+    boosters: new Set(getSelectedValues(boosterFilter)),
+    categories: new Set(getSelectedValues(categoryFilter)),
+    costs: new Set(getSelectedValues(costFilter))
+  }));
 }
 
-function getSelectedValues(container) {
-  return Array.from(container.querySelectorAll('input[type="checkbox"]:checked')).map(input => input.value);
-}
-
-function extractIpCode(card) {
-  const match = (card.version || '').match(/\(([A-Z0-9]+)\)/);
-  return match ? match[1] : '';
-}
-
-function extractSeries(card) {
-  return extractIpCode(card) || '';
-}
-
-function normalizeCost(cost) {
-  if (!cost) {
-    return '';
-  }
-
-  const compact = String(cost).replace(/\s+/g, '');
-  if (/^\d+$/.test(compact)) {
-    return compact;
-  }
-
-  return String(compact.length);
-}
-
-function formatMeta(card) {
-  const parts = [
-    card.series,
-    card.category,
-    card.rarity,
-    card.attribute,
-    card.cost ? `Cost ${card.cost}` : '',
-    card.ex ? `EX ${card.ex}` : '',
-    card.ap ? `AP ${card.ap}` : '',
-    card.dp ? `DP ${card.dp}` : '',
-    card.sp ? `SP ${card.sp}` : '',
-    card.dmg ? `DMG ${card.dmg}` : '',
-    card.booster
-  ];
-
-  return parts.filter(Boolean).join(' • ');
-}
-
-function compareLocaleJa(a, b) {
-  return a.localeCompare(b, 'ja');
-}
-
-function compareNumericStrings(a, b) {
-  return Number(a) - Number(b);
-}
-
-function compareRarity(a, b) {
-  const order = new Map(['P', 'KR', 'SR', 'R', 'U', 'C'].map((value, index) => [value, index]));
-  const aRank = order.has(a) ? order.get(a) : Number.MAX_SAFE_INTEGER;
-  const bRank = order.has(b) ? order.get(b) : Number.MAX_SAFE_INTEGER;
-  if (aRank !== bRank) {
-    return aRank - bRank;
-  }
-  return compareLocaleJa(a, b);
-}
-
-function updateInventoryCount(id, value) {
-  const normalized = String(Math.max(0, parseInt(value, 10) || 0));
-  localStorage.setItem(id, normalized);
-  const target = ownedCards.find(card => card.id === id);
-  if (target) {
-    target.count = parseInt(normalized, 10);
-  }
-  ownedCards = ownedCards.filter(card => card.count > 0);
+async function updateInventoryCount(id, value) {
+  inventoryCounts = await saveCardCount(id, value);
+  ownedCards = ownedCards
+    .map(card => ({ ...card, count: inventoryCounts[card.id] || 0 }))
+    .filter(card => card.count > 0);
   populateFilters(ownedCards);
   renderInventory();
 }
@@ -236,6 +111,16 @@ filterContainers.forEach(container => {
 });
 
 inventorySearch.addEventListener('input', renderInventory);
+
+inventoryList.addEventListener('change', event => {
+  const input = event.target.closest('input[data-count-id]');
+  if (!input) {
+    return;
+  }
+  updateInventoryCount(input.dataset.countId, input.value).catch(error => {
+    inventoryList.textContent = `Error saving inventory: ${error.message}`;
+  });
+});
 
 inventoryList.addEventListener('click', event => {
   const button = event.target.closest('.text-expand-button');
@@ -264,18 +149,28 @@ textModal.addEventListener('click', event => {
   }
 });
 
-function exportInventory() {
-  let csv = 'CardID,CardName,Quantity\n';
-  ownedCards.forEach(card => {
-    csv += `${card.id},"${card.name.replace(/"/g, '""')}",${card.count}\n`;
-  });
+exportButton.addEventListener('click', () => {
+  downloadCsv(getFilteredCards());
+});
 
-  const blob = new Blob([csv], { type: 'text/csv' });
-  const link = document.createElement('a');
-  link.href = URL.createObjectURL(blob);
-  link.download = 'lycee_inventory.csv';
-  link.click();
-}
+importInput.addEventListener('change', async event => {
+  const file = event.target.files && event.target.files[0];
+  if (!file) {
+    return;
+  }
 
-window.exportInventory = exportInventory;
-window.updateInventoryCount = updateInventoryCount;
+  try {
+    const text = await file.text();
+    const counts = parseCsv(text);
+    inventoryCounts = await mergeInventory(counts, false);
+    await loadInventoryPage();
+  } catch (error) {
+    inventoryList.textContent = `Error importing inventory: ${error.message}`;
+  } finally {
+    importInput.value = '';
+  }
+});
+
+loadInventoryPage().catch(error => {
+  inventoryList.textContent = `Error loading inventory: ${error.message}`;
+});

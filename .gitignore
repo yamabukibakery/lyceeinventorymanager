@@ -17,9 +17,15 @@ yarn-error.log
 
 # OS
 .DS_Store
-Thumbs.db 
+Thumbs.db
 
 # Local runtime artifacts
 server.log
 server.err.log
 page1.html
+data/inventory.json
+data/cards.json.bak
+data/cards.json.tmp
+data/catalog-meta.json
+data/inventory.json.tmp
+data/catalog-meta.json.tmp

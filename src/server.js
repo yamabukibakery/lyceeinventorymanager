@@ -1,10 +1,22 @@
 const express = require('express');
 const path = require('path');
+const zlib = require('zlib');
 const scrapeAndUpdateCards = require('./scraper');
-const { ensureDataDir, readCards, getCardsFilePath } = require('./card-store');
+const {
+  ensureDataDir,
+  readCards,
+  readCatalogMeta,
+  getCardsFilePath
+} = require('./card-store');
+const {
+  mergeCounts,
+  readInventory,
+  setCardCount
+} = require('./inventory-store');
 
 const app = express();
 const port = Number(process.env.PORT) || 8000;
+const syncToken = process.env.SYNC_TOKEN || '';
 let shouldStopFetch = false;
 let activeFetchPromise = null;
 let syncState = {
@@ -13,6 +25,7 @@ let syncState = {
   page: 0,
   message: 'Idle',
   newCards: 0,
+  updatedCards: 0,
   totalCards: 0,
   startedAt: null,
   finishedAt: null,
@@ -26,30 +39,105 @@ function updateSyncState(patch) {
   };
 }
 
+function requireSyncAuth(req, res, next) {
+  if (!syncToken) {
+    next();
+    return;
+  }
+
+  const provided = req.get('x-sync-token') || '';
+  if (provided !== syncToken) {
+    res.status(401).json({ error: 'Sync token required' });
+    return;
+  }
+
+  next();
+}
+
+function sendJson(req, res, payload) {
+  const body = JSON.stringify(payload);
+  const acceptEncoding = String(req.headers['accept-encoding'] || '');
+
+  res.set('Cache-Control', 'no-store');
+  res.set('Content-Type', 'application/json; charset=utf-8');
+
+  if (acceptEncoding.includes('gzip')) {
+    zlib.gzip(body, (error, buffer) => {
+      if (error) {
+        res.status(500).json({ error: 'Failed to compress response' });
+        return;
+      }
+
+      res.set('Content-Encoding', 'gzip');
+      res.send(buffer);
+    });
+    return;
+  }
+
+  res.send(body);
+}
+
 ensureDataDir();
 
+app.use(express.json({ limit: '2mb' }));
 app.use(express.static(path.join(__dirname, '../public')));
 
 app.get('/api/health', (req, res) => {
+  const meta = readCatalogMeta();
+  let totalCards = meta.totalCards || 0;
+  try {
+    totalCards = readCards().length;
+  } catch (error) {
+    res.status(500).json({ ok: false, error: error.message || 'Failed to read cards' });
+    return;
+  }
+
   res.json({
     ok: true,
     dataFile: getCardsFilePath(),
-    totalCards: readCards().length
+    totalCards,
+    lastSyncedAt: meta.lastSyncedAt || null
   });
 });
 
 app.get('/api/cards', (req, res) => {
-  res.set('Cache-Control', 'no-store');
-  res.json(readCards());
+  try {
+    sendJson(req, res, readCards());
+  } catch (error) {
+    res.status(500).json({ error: error.message || 'Failed to read cards' });
+  }
 });
 
-app.post('/api/stop-fetch', (req, res) => {
+app.get('/api/inventory', (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  res.json(readInventory());
+});
+
+app.put('/api/inventory/:cardId', (req, res) => {
+  try {
+    const inventory = setCardCount(req.params.cardId, req.body?.count);
+    res.json(inventory);
+  } catch (error) {
+    res.status(400).json({ error: error.message || 'Failed to update inventory' });
+  }
+});
+
+app.post('/api/inventory/merge', (req, res) => {
+  try {
+    const inventory = mergeCounts(req.body?.counts || {}, { replace: Boolean(req.body?.replace) });
+    res.json(inventory);
+  } catch (error) {
+    res.status(400).json({ error: error.message || 'Failed to merge inventory' });
+  }
+});
+
+app.post('/api/stop-fetch', requireSyncAuth, (req, res) => {
   shouldStopFetch = true;
   console.log('Stop signal received');
   res.json({ message: 'Stop signal sent' });
 });
 
-app.post('/api/fetch-cards', async (req, res) => {
+app.post('/api/fetch-cards', requireSyncAuth, async (req, res) => {
   try {
     if (!activeFetchPromise) {
       console.log('Starting card fetch process...');
@@ -60,6 +148,7 @@ app.post('/api/fetch-cards', async (req, res) => {
         page: 0,
         message: 'Starting card fetch process...',
         newCards: 0,
+        updatedCards: 0,
         error: null,
         startedAt: new Date().toISOString(),
         finishedAt: null
@@ -69,7 +158,7 @@ app.post('/api/fetch-cards', async (req, res) => {
         progress => {
           updateSyncState({
             ...progress,
-            running: progress.stage !== 'saved' && progress.stage !== 'complete' && progress.stage !== 'stopped' && progress.stage !== 'error'
+            running: !['saved', 'complete', 'stopped', 'error'].includes(progress.stage)
           });
         }
       )
@@ -79,6 +168,7 @@ app.post('/api/fetch-cards', async (req, res) => {
             stage: result.stopped ? 'stopped' : 'complete',
             message: result.stopped ? 'Sync stopped by user' : 'Sync complete',
             newCards: result.newCards,
+            updatedCards: result.updatedCards,
             totalCards: result.totalCards,
             finishedAt: new Date().toISOString(),
             error: null
@@ -93,7 +183,6 @@ app.post('/api/fetch-cards', async (req, res) => {
             error: error.message || 'Sync failed',
             finishedAt: new Date().toISOString()
           });
-          throw error;
         })
         .finally(() => {
           activeFetchPromise = null;
