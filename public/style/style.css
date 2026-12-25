@@ -394,6 +394,28 @@ input[type="number"] {
   background-color: #e7d6c0;
 }
 
+.import-label {
+  position: relative;
+  overflow: hidden;
+  cursor: pointer;
+}
+
+.import-label input {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.filter-field select {
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid rgba(74, 57, 41, 0.22);
+  border-radius: 12px;
+  background: #fffdfa;
+  font: inherit;
+}
+
 .secondary-button {
   background-color: #f1e6d6;
   color: #3f3125;

@@ -1,7 +1,9 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="ja">
 <head>
   <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="icon" href="data:,">
   <title>Lycee Inventory Tracker</title>
   <link rel="stylesheet" href="/style/style.css">
 </head>
@@ -18,13 +20,25 @@
         <button id="stop-fetch" class="stop-button" disabled>Stop Sync</button>
         <a href="/inventory.html" class="inventory-link">View Inventory</a>
       </div>
-      <div id="fetch-status" class="status"></div>
+      <div id="fetch-status" class="status" role="status"></div>
     </section>
     <section class="browser-layout">
       <aside class="filter-panel">
         <label class="filter-field">
-          <span>Card Name / ID</span>
-          <input id="search-filter" type="search" placeholder="Search name or card ID">
+          <span>Card Name / ID / Text</span>
+          <input id="search-filter" type="search" placeholder="Search name, ID, or card text">
+        </label>
+        <label class="filter-field">
+          <span>Owned</span>
+          <select id="owned-filter">
+            <option value="">All cards</option>
+            <option value="owned">Owned only</option>
+            <option value="missing">Missing only</option>
+          </select>
+        </label>
+        <label class="filter-field">
+          <span>Category</span>
+          <div id="category-filter" class="checkbox-group" data-label="Category"></div>
         </label>
         <label class="filter-field">
           <span>Element</span>
@@ -67,7 +81,7 @@
           <div id="dmg-filter" class="checkbox-group" data-label="DMG"></div>
         </label>
         <button id="add-playset" type="button">Add Playset</button>
-        <p class="filter-help">Adds 4 copies of every base-rarity card in the selected booster.</p>
+        <p class="filter-help">Adds 4 copies of every KR, SR, R, U, and C card in the selected booster.</p>
       </aside>
       <section>
         <div class="results-bar">
@@ -90,6 +104,7 @@
       <pre id="text-modal-body" class="text-modal-body"></pre>
     </div>
   </dialog>
+  <script src="/src/lycee.js"></script>
   <script src="/src/main.js"></script>
 </body>
 </html>

@@ -1,7 +1,9 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="ja">
 <head>
   <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="icon" href="data:,">
   <title>My Inventory</title>
   <link rel="stylesheet" href="/style/style.css">
 </head>
@@ -15,14 +17,22 @@
       </div>
       <div class="button-container">
         <a href="/" class="inventory-link">Back to Card Browser</a>
-        <button type="button" onclick="exportInventory()">Export CSV</button>
+        <button id="export-inventory" type="button">Export CSV</button>
+        <label class="inventory-link import-label">
+          Import CSV
+          <input id="import-inventory" type="file" accept=".csv,text/csv">
+        </label>
       </div>
     </section>
     <section class="browser-layout">
       <aside class="filter-panel">
         <label class="filter-field">
-          <span>Card Name / ID</span>
+          <span>Card Name / ID / Text</span>
           <input id="inventory-search" type="search" placeholder="Search owned cards">
+        </label>
+        <label class="filter-field">
+          <span>Category</span>
+          <div id="inventory-category" class="checkbox-group" data-label="Category"></div>
         </label>
         <label class="filter-field">
           <span>Element</span>
@@ -65,6 +75,7 @@
       <pre id="text-modal-body" class="text-modal-body"></pre>
     </div>
   </dialog>
+  <script src="/src/lycee.js"></script>
   <script src="/src/inventory.js"></script>
 </body>
 </html>

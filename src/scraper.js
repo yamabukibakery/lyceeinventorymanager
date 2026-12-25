@@ -1,10 +1,20 @@
-const { readCards, writeCards, getCardsFilePath } = require('./card-store');
+const { readCards, writeCards, writeCatalogMeta, getCardsFilePath } = require('./card-store');
 
 const CARD_LIST_URL = 'https://lycee-tcg.com/card/';
 const PAGE_SIZE = 200;
 const FETCH_TIMEOUT_MS = 15000;
 const FETCH_RETRIES = 2;
 const DECODER_FALLBACKS = ['utf-8', 'shift_jis', 'euc-jp', 'iso-2022-jp'];
+const CARD_ID_PATTERN = 'LO-\\d{4,5}(?:-?[A-Z])?';
+const CARD_ID_RE = new RegExp(`^${CARD_ID_PATTERN}$`);
+const USER_AGENT = process.env.CRAWL_USER_AGENT || 'LyceeInventoryManager/1.1 (personal collection sync)';
+const CRAWL_DELAY_MS = Number.isFinite(Number(process.env.CRAWL_DELAY_MS))
+  ? Math.max(0, Number(process.env.CRAWL_DELAY_MS))
+  : 1000;
+
+function sleep(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
 
 function decodeHtml(html) {
   return html
@@ -17,13 +27,13 @@ function decodeHtml(html) {
 }
 
 function stripTags(value) {
-  return decodeHtml(value.replace(/<[^>]*>/g, ' '))
+  return decodeHtml(String(value || '').replace(/<[^>]*>/g, ' '))
     .replace(/\s+/g, ' ')
     .trim();
 }
 
 function splitTextLines(value) {
-  return decodeHtml(value)
+  return decodeHtml(String(value || ''))
     .replace(/<br\s*\/?>/gi, '\n')
     .replace(/<\/div>/gi, '\n')
     .replace(/<div[^>]*>/gi, '\n')
@@ -68,7 +78,8 @@ async function fetchPageHtml(pageNum) {
     try {
       const response = await fetch(url, {
         headers: {
-          'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36'
+          'user-agent': USER_AGENT,
+          accept: 'text/html,application/xhtml+xml'
         },
         signal: controller.signal
       });
@@ -85,6 +96,7 @@ async function fetchPageHtml(pageNum) {
       if (attempt === FETCH_RETRIES) {
         break;
       }
+      await sleep(500 * (attempt + 1));
     } finally {
       clearTimeout(timeout);
     }
@@ -97,83 +109,110 @@ async function fetchPageHtml(pageNum) {
   throw lastError;
 }
 
-function parseCardsFromHtml(html) {
-  const cards = [];
-  const chunks = html.split(/<tr>\s*<td rowspan="5"[^>]*>/i).slice(1);
+function extractCardId(chunk) {
+  const match = chunk.match(new RegExp(`<td width="100">(${CARD_ID_PATTERN})</td>`));
+  return match ? match[1] : '';
+}
 
-  for (const chunk of chunks) {
-    const imageMatch = chunk.match(/<img src="([^"]+)"/i);
-    const firstRowMatch = chunk.match(
-      /<td width="100">(LO-\d{4}(?:-[A-Z])?)<\/td>\s*<td colspan="7"[^>]*><a href="\.\/card_detail\.pl\?cardno=[^"]+">([\s\S]*?)<\/a><\/td>\s*<td[^>]*>([\s\S]*?)<\/td>\s*<td>([\s\S]*?)<\/td>/i
-    );
-    const metaRowMatch = chunk.match(
-      /<tr>\s*<td>([\s\S]*?)<\/td>\s*<td>([\s\S]*?)<\/td>\s*<td>([\s\S]*?)<\/td>\s*<td[^>]*>([\s\S]*?)<\/td>\s*<td>([\s\S]*?)<\/td>\s*<td>([\s\S]*?)<\/td>\s*<td>([\s\S]*?)<\/td>\s*<td>([\s\S]*?)<\/td>\s*<td colspan="2">([\s\S]*?)<\/td>\s*<\/tr>/i
-    );
-    const textMatch = chunk.match(/<tr>\s*<td colspan="10"[^>]*>([\s\S]*?)<\/td>\s*<\/tr>/i);
-    const versionMatch = chunk.match(/Version : ([\s\S]*?)<\/td>/i);
-    const illustratorMatch = chunk.match(/illust : ([\s\S]*?)<\/td>/i);
+function parseCardChunk(chunk) {
+  const imageMatch = chunk.match(/<img src="([^"]+)"/i);
+  const firstRowMatch = chunk.match(
+    new RegExp(
+      `<td width="100">(${CARD_ID_PATTERN})<\\/td>\\s*<td colspan="7"[^>]*><a href="\\.\\/card_detail\\.pl\\?cardno=[^"]+">([\\s\\S]*?)<\\/a><\\/td>\\s*<td[^>]*>([\\s\\S]*?)<\\/td>\\s*<td>([\\s\\S]*?)<\\/td>`,
+      'i'
+    )
+  );
+  const metaRowMatch = chunk.match(
+    /<tr>\s*<td>([\s\S]*?)<\/td>\s*<td>([\s\S]*?)<\/td>\s*<td>([\s\S]*?)<\/td>\s*<td[^>]*>([\s\S]*?)<\/td>\s*<td>([\s\S]*?)<\/td>\s*<td>([\s\S]*?)<\/td>\s*<td>([\s\S]*?)<\/td>\s*<td>([\s\S]*?)<\/td>\s*<td colspan="2">([\s\S]*?)<\/td>\s*<\/tr>/i
+  );
+  const textMatch = chunk.match(/<tr>\s*<td colspan="10"[^>]*>([\s\S]*?)<\/td>\s*<\/tr>/i);
+  const versionMatch = chunk.match(/Version : ([\s\S]*?)<\/td>/i);
+  const illustratorMatch = chunk.match(/illust : ([\s\S]*?)<\/td>/i);
 
-    if (!imageMatch || !firstRowMatch || !metaRowMatch || !textMatch) {
-      continue;
-    }
-
-    const imagePath = imageMatch[1];
-    const id = firstRowMatch[1];
-    const name = stripTags(firstRowMatch[2]);
-    const category = stripTags(firstRowMatch[3]);
-    const rarity = stripTags(firstRowMatch[4]);
-    const attribute = stripTags(metaRowMatch[1]);
-    const ex = stripTags(metaRowMatch[2]);
-    const cost = stripTags(metaRowMatch[3]);
-    const restriction = stripTags(metaRowMatch[4]);
-    const ap = stripTags(metaRowMatch[5]);
-    const dp = stripTags(metaRowMatch[6]);
-    const sp = stripTags(metaRowMatch[7]);
-    const dmg = stripTags(metaRowMatch[8]);
-    const types = stripTags(metaRowMatch[9]);
-    const bodyLines = splitTextLines(textMatch[1]);
-    const version = versionMatch ? stripTags(versionMatch[1]) : '';
-    const illustrator = illustratorMatch ? stripTags(illustratorMatch[1]) : '';
-    const originalText = bodyLines.filter(line => !/^初出\s*:/.test(line) && !/^\[.*カードを使用したデッキ/.test(line));
-    const release = bodyLines.find(line => /^初出\s*:/.test(line)) || '';
-
-    cards.push({
-      id,
-      name: name || id,
-      image: new URL(imagePath, CARD_LIST_URL).href,
-      category,
-      rarity,
-      attribute,
-      ex,
-      cost,
-      restriction,
-      ap,
-      dp,
-      sp,
-      dmg,
-      types,
-      version,
-      illustrator,
-      release,
-      originalText,
-      originalTextDisplay: originalText.join('\n')
-    });
+  if (!imageMatch || !firstRowMatch || !metaRowMatch || !textMatch) {
+    return null;
   }
 
-  return cards;
+  const id = firstRowMatch[1];
+  if (!CARD_ID_RE.test(id)) {
+    return null;
+  }
+
+  const bodyLines = splitTextLines(textMatch[1]);
+  const originalText = bodyLines.filter(line => !/^初出\s*:/.test(line) && !/^\[.*カードを使用したデッキ/.test(line));
+  const release = bodyLines.find(line => /^初出\s*:/.test(line)) || '';
+  const name = stripTags(firstRowMatch[2]);
+
+  return {
+    id,
+    name: name || id,
+    image: new URL(imageMatch[1], CARD_LIST_URL).href,
+    category: stripTags(firstRowMatch[3]),
+    rarity: stripTags(firstRowMatch[4]),
+    attribute: stripTags(metaRowMatch[1]),
+    ex: stripTags(metaRowMatch[2]),
+    cost: stripTags(metaRowMatch[3]),
+    restriction: stripTags(metaRowMatch[4]),
+    ap: stripTags(metaRowMatch[5]),
+    dp: stripTags(metaRowMatch[6]),
+    sp: stripTags(metaRowMatch[7]),
+    dmg: stripTags(metaRowMatch[8]),
+    types: stripTags(metaRowMatch[9]),
+    version: versionMatch ? stripTags(versionMatch[1]) : '',
+    illustrator: illustratorMatch ? stripTags(illustratorMatch[1]) : '',
+    release,
+    originalText,
+    originalTextDisplay: originalText.join('\n')
+  };
+}
+
+function parseCardPage(html) {
+  const chunks = String(html || '').split(/<tr>\s*<td rowspan="5"[^>]*>/i).slice(1);
+  const cards = [];
+  const skippedIds = [];
+
+  for (const chunk of chunks) {
+    const card = parseCardChunk(chunk);
+    if (card) {
+      cards.push(card);
+    } else {
+      skippedIds.push(extractCardId(chunk) || 'UNKNOWN');
+    }
+  }
+
+  return {
+    cards,
+    rowCount: chunks.length,
+    skippedIds
+  };
+}
+
+function parseCardsFromHtml(html) {
+  return parseCardPage(html).cards;
+}
+
+function cardsAreEqual(left, right) {
+  return JSON.stringify(left) === JSON.stringify(right);
 }
 
 async function scrapeAndUpdateCards(shouldStop = () => false, onProgress = () => {}) {
   const filePath = getCardsFilePath();
-  const existingCards = readCards().filter(card => card.id !== 'UNKNOWN');
+  const existingCards = readCards();
+  const incremental = String(process.env.SYNC_MODE || 'full').toLowerCase() === 'incremental';
 
   console.log(`Found ${existingCards.length} existing cards`);
-  onProgress({ stage: 'starting', existingCards: existingCards.length, page: 0, message: `Found ${existingCards.length} existing cards` });
+  onProgress({
+    stage: 'starting',
+    existingCards: existingCards.length,
+    page: 0,
+    message: `Found ${existingCards.length} existing cards`
+  });
 
   const cardMap = new Map(existingCards.map(card => [card.id, card]));
   const knownIDs = new Set(existingCards.map(card => card.id));
+  const seenIDs = new Set();
   const newCards = [];
-  const needsFullRefresh = existingCards.some(card => !card.originalTextDisplay);
+  let updatedCards = 0;
   let pageNum = 1;
   let consecutiveEmptyPages = 0;
   let consecutiveKnownPages = 0;
@@ -194,7 +233,14 @@ async function scrapeAndUpdateCards(shouldStop = () => false, onProgress = () =>
 
     try {
       const html = await fetchPageHtml(pageNum);
-      const cardsOnPage = parseCardsFromHtml(html);
+      const parsedPage = parseCardPage(html);
+      const cardsOnPage = parsedPage.cards;
+
+      if (parsedPage.skippedIds.length > 0) {
+        throw new Error(
+          `Failed to parse ${parsedPage.skippedIds.length} card(s) on page ${pageNum}: ${parsedPage.skippedIds.slice(0, 8).join(', ')}`
+        );
+      }
 
       console.log(`Found ${cardsOnPage.length} valid cards on page ${pageNum}`);
       onProgress({
@@ -214,57 +260,115 @@ async function scrapeAndUpdateCards(shouldStop = () => false, onProgress = () =>
         }
 
         pageNum += 1;
+        if (CRAWL_DELAY_MS > 0) {
+          await sleep(CRAWL_DELAY_MS);
+        }
         continue;
       }
 
       consecutiveEmptyPages = 0;
+      let freshCount = 0;
+
       cardsOnPage.forEach(card => {
+        seenIDs.add(card.id);
+        const previous = cardMap.get(card.id);
+        if (!previous) {
+          freshCount += 1;
+          newCards.push(card);
+          knownIDs.add(card.id);
+        } else if (!cardsAreEqual(previous, card)) {
+          updatedCards += 1;
+        }
         cardMap.set(card.id, card);
       });
-      const freshCards = cardsOnPage.filter(card => !knownIDs.has(card.id));
 
-      if (freshCards.length === 0) {
-        console.log('No new cards found on this page');
-        onProgress({ stage: 'parsed', page: pageNum, message: `No new cards found on page ${pageNum}`, pageCards: cardsOnPage.length, newCards: newCards.length });
+      if (freshCount === 0) {
         consecutiveKnownPages += 1;
-        if (!needsFullRefresh && consecutiveKnownPages >= maxKnownPages) {
-          console.log('Reached several pages with no new cards. Stopping early.');
-          onProgress({ stage: 'complete', page: pageNum, message: 'Reached several pages with no new cards. Stopping early.', newCards: newCards.length });
+        onProgress({
+          stage: 'parsed',
+          page: pageNum,
+          message: `No new cards found on page ${pageNum}`,
+          pageCards: cardsOnPage.length,
+          newCards: newCards.length
+        });
+
+        if (incremental && consecutiveKnownPages >= maxKnownPages) {
+          console.log('Reached several pages with no new cards. Stopping incremental sync.');
+          onProgress({
+            stage: 'complete',
+            page: pageNum,
+            message: 'Reached several pages with no new cards. Stopping incremental sync.',
+            newCards: newCards.length
+          });
           break;
         }
       } else {
         consecutiveKnownPages = 0;
-        freshCards.forEach(card => knownIDs.add(card.id));
-        newCards.push(...freshCards);
-        console.log(`Added ${freshCards.length} new cards from page ${pageNum}`);
+        console.log(`Added ${freshCount} new cards from page ${pageNum}`);
         onProgress({
           stage: 'parsed',
           page: pageNum,
-          message: `Added ${freshCards.length} new cards from page ${pageNum}`,
+          message: `Added ${freshCount} new cards from page ${pageNum}`,
           pageCards: cardsOnPage.length,
           newCards: newCards.length
         });
       }
 
-      writeCards(Array.from(cardMap.values()));
       pageNum += 1;
+      if (CRAWL_DELAY_MS > 0) {
+        await sleep(CRAWL_DELAY_MS);
+      }
     } catch (error) {
-      console.error(`Error on page ${pageNum}:`, error);
-      onProgress({ stage: 'error', page: pageNum, message: error.message, newCards: newCards.length });
-      break;
+    const partial = Array.from(cardMap.values());
+    writeCards(partial);
+    onProgress({
+      stage: 'error',
+      page: pageNum,
+      message: error.message,
+      newCards: newCards.length,
+      totalCards: partial.length
+    });
+    throw error;
+  }
+  }
+
+  if (!stopped && !incremental) {
+    for (const id of [...cardMap.keys()]) {
+      if (!seenIDs.has(id)) {
+        cardMap.delete(id);
+      }
     }
   }
 
   const merged = Array.from(cardMap.values());
   writeCards(merged);
+  writeCatalogMeta({
+    totalCards: merged.length,
+    lastSyncedAt: new Date().toISOString(),
+    lastSyncNewCards: newCards.length,
+    lastSyncUpdatedCards: updatedCards,
+    lastSyncMode: incremental ? 'incremental' : 'full',
+    lastSyncStopped: stopped
+  });
   console.log(`Wrote ${merged.length} total cards to ${filePath}`);
-  onProgress({ stage: 'saved', page: pageNum, message: `Wrote ${merged.length} total cards`, totalCards: merged.length, newCards: newCards.length });
+  onProgress({
+    stage: 'saved',
+    page: pageNum,
+    message: `Wrote ${merged.length} total cards`,
+    totalCards: merged.length,
+    newCards: newCards.length,
+    updatedCards
+  });
 
   return {
     newCards: newCards.length,
+    updatedCards,
     totalCards: merged.length,
     stopped
   };
 }
 
 module.exports = scrapeAndUpdateCards;
+module.exports.parseCardsFromHtml = parseCardsFromHtml;
+module.exports.parseCardPage = parseCardPage;
+module.exports.CARD_ID_RE = CARD_ID_RE;
