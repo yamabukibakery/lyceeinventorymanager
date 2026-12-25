@@ -21,4 +21,9 @@ test('inventory store writes counts and ignores zero values', () => {
   const merged = store.readInventory();
   assert.equal(merged.counts['LO-0001'], 4);
   assert.equal(merged.counts['LO-7011-A'], 2);
+
+  assert.throws(() => store.setCardCount('not-a-card', 1), /Invalid card ID/);
+  store.mergeCounts({ 'javascript:alert(1)': 9, 'LO-0001': 5 });
+  assert.equal(store.readInventory().counts['LO-0001'], 5);
+  assert.equal(store.readInventory().counts['javascript:alert(1)'], undefined);
 });

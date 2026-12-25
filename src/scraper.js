@@ -125,11 +125,11 @@ function parseCardChunk(chunk) {
   const metaRowMatch = chunk.match(
     /<tr>\s*<td>([\s\S]*?)<\/td>\s*<td>([\s\S]*?)<\/td>\s*<td>([\s\S]*?)<\/td>\s*<td[^>]*>([\s\S]*?)<\/td>\s*<td>([\s\S]*?)<\/td>\s*<td>([\s\S]*?)<\/td>\s*<td>([\s\S]*?)<\/td>\s*<td>([\s\S]*?)<\/td>\s*<td colspan="2">([\s\S]*?)<\/td>\s*<\/tr>/i
   );
-  const textMatch = chunk.match(/<tr>\s*<td colspan="10"[^>]*>([\s\S]*?)<\/td>\s*<\/tr>/i);
+  const textRows = [...chunk.matchAll(/<tr>\s*<td colspan=["']10["'][^>]*>([\s\S]*?)<\/td>\s*<\/tr>/gi)];
   const versionMatch = chunk.match(/Version : ([\s\S]*?)<\/td>/i);
   const illustratorMatch = chunk.match(/illust : ([\s\S]*?)<\/td>/i);
 
-  if (!imageMatch || !firstRowMatch || !metaRowMatch || !textMatch) {
+  if (!imageMatch || !firstRowMatch || !metaRowMatch || textRows.length === 0) {
     return null;
   }
 
@@ -138,7 +138,7 @@ function parseCardChunk(chunk) {
     return null;
   }
 
-  const bodyLines = splitTextLines(textMatch[1]);
+  const bodyLines = textRows.flatMap(row => splitTextLines(row[1]));
   const originalText = bodyLines.filter(line => !/^初出\s*:/.test(line) && !/^\[.*カードを使用したデッキ/.test(line));
   const release = bodyLines.find(line => /^初出\s*:/.test(line)) || '';
   const name = stripTags(firstRowMatch[2]);
@@ -166,10 +166,17 @@ function parseCardChunk(chunk) {
   };
 }
 
+function listCardIds(html) {
+  return [...String(html || '').matchAll(new RegExp(`<td width="100">(${CARD_ID_PATTERN})</td>`, 'g'))]
+    .map(match => match[1]);
+}
+
 function parseCardPage(html) {
-  const chunks = String(html || '').split(/<tr>\s*<td rowspan="5"[^>]*>/i).slice(1);
+  const source = String(html || '');
+  const chunks = source.split(/<tr>\s*<td rowspan="\d+"[^>]*>/i).slice(1);
   const cards = [];
   const skippedIds = [];
+  const listedIds = listCardIds(source);
 
   for (const chunk of chunks) {
     const card = parseCardChunk(chunk);
@@ -180,9 +187,17 @@ function parseCardPage(html) {
     }
   }
 
+  const parsedIds = new Set(cards.map(card => card.id));
+  for (const id of listedIds) {
+    if (!parsedIds.has(id) && !skippedIds.includes(id)) {
+      skippedIds.push(id);
+    }
+  }
+
   return {
     cards,
     rowCount: chunks.length,
+    listedCount: listedIds.length,
     skippedIds
   };
 }
@@ -236,9 +251,9 @@ async function scrapeAndUpdateCards(shouldStop = () => false, onProgress = () =>
       const parsedPage = parseCardPage(html);
       const cardsOnPage = parsedPage.cards;
 
-      if (parsedPage.skippedIds.length > 0) {
+      if (parsedPage.skippedIds.length > 0 || parsedPage.cards.length !== parsedPage.listedCount) {
         throw new Error(
-          `Failed to parse ${parsedPage.skippedIds.length} card(s) on page ${pageNum}: ${parsedPage.skippedIds.slice(0, 8).join(', ')}`
+          `Failed to parse ${parsedPage.skippedIds.length || (parsedPage.listedCount - parsedPage.cards.length)} card(s) on page ${pageNum}: ${parsedPage.skippedIds.slice(0, 8).join(', ')}`
         );
       }
 
@@ -287,7 +302,7 @@ async function scrapeAndUpdateCards(shouldStop = () => false, onProgress = () =>
         onProgress({
           stage: 'parsed',
           page: pageNum,
-          message: `No new cards found on page ${pageNum}`,
+          message: `Page ${pageNum}: no new card IDs yet, continuing`,
           pageCards: cardsOnPage.length,
           newCards: newCards.length
         });
@@ -371,4 +386,5 @@ async function scrapeAndUpdateCards(shouldStop = () => false, onProgress = () =>
 module.exports = scrapeAndUpdateCards;
 module.exports.parseCardsFromHtml = parseCardsFromHtml;
 module.exports.parseCardPage = parseCardPage;
+module.exports.listCardIds = listCardIds;
 module.exports.CARD_ID_RE = CARD_ID_RE;

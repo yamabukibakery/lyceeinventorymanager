@@ -5,8 +5,7 @@ const scrapeAndUpdateCards = require('./scraper');
 const {
   ensureDataDir,
   readCards,
-  readCatalogMeta,
-  getCardsFilePath
+  readCatalogMeta
 } = require('./card-store');
 const {
   mergeCounts,
@@ -94,11 +93,18 @@ app.get('/api/health', (req, res) => {
 
   res.json({
     ok: true,
-    dataFile: getCardsFilePath(),
     totalCards,
     lastSyncedAt: meta.lastSyncedAt || null
   });
 });
+
+function requireKnownCardIds(ids) {
+  const knownIds = new Set(readCards().map(card => card.id));
+  const unknown = ids.filter(id => !knownIds.has(id));
+  if (unknown.length > 0) {
+    throw new Error(`Unknown card ID: ${unknown[0]}`);
+  }
+}
 
 app.get('/api/cards', (req, res) => {
   try {
@@ -115,6 +121,7 @@ app.get('/api/inventory', (req, res) => {
 
 app.put('/api/inventory/:cardId', (req, res) => {
   try {
+    requireKnownCardIds([req.params.cardId]);
     const inventory = setCardCount(req.params.cardId, req.body?.count);
     res.json(inventory);
   } catch (error) {
@@ -124,7 +131,9 @@ app.put('/api/inventory/:cardId', (req, res) => {
 
 app.post('/api/inventory/merge', (req, res) => {
   try {
-    const inventory = mergeCounts(req.body?.counts || {}, { replace: Boolean(req.body?.replace) });
+    const counts = req.body?.counts || {};
+    requireKnownCardIds(Object.keys(counts));
+    const inventory = mergeCounts(counts, { replace: Boolean(req.body?.replace) });
     res.json(inventory);
   } catch (error) {
     res.status(400).json({ error: error.message || 'Failed to merge inventory' });
