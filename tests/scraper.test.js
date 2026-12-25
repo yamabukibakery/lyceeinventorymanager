@@ -32,3 +32,14 @@ test('parses an older no-hyphen official card', () => {
   assert.equal(cards[0].id, 'LO-0001A');
   assert.match(cards[0].name, /アルトリア/);
 });
+
+test('parses official cards whose image cell uses rowspan 6', () => {
+  const parsed = parseCardPage(readFixture('rowspan6-card.html'));
+  assert.equal(parsed.rowCount, 1);
+  assert.equal(parsed.listedCount, 1);
+  assert.deepEqual(parsed.skippedIds, []);
+  assert.equal(parsed.cards[0].id, 'LO-2347-S');
+  assert.match(parsed.cards[0].name, /孫尚香/);
+  assert.match(parsed.cards[0].originalTextDisplay, /チーム/);
+  assert.match(parsed.cards[0].originalTextDisplay, /孫呉の血脈/);
+});

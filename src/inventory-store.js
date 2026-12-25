@@ -2,6 +2,14 @@ const fs = require('fs');
 const path = require('path');
 
 const INVENTORY_FILE = 'inventory.json';
+const CARD_ID_RE = /^LO-\d{4,5}(?:-?[A-Z])?$/;
+const MAX_INVENTORY_CARDS = 20000;
+
+function assertCardId(id) {
+  if (!CARD_ID_RE.test(String(id || ''))) {
+    throw new Error('Invalid card ID');
+  }
+}
 
 function getDataDir() {
   return process.env.DATA_DIR || path.join(__dirname, '../data');
@@ -38,10 +46,17 @@ function normalizeCounts(counts) {
   }
 
   for (const [id, value] of Object.entries(counts)) {
+    if (!CARD_ID_RE.test(String(id || ''))) {
+      continue;
+    }
     const count = normalizeCount(value);
-    if (id && count > 0) {
+    if (count > 0) {
       normalized[id] = count;
     }
+  }
+
+  if (Object.keys(normalized).length > MAX_INVENTORY_CARDS) {
+    throw new Error('Inventory is too large');
   }
 
   return normalized;
@@ -87,7 +102,12 @@ function setCardCount(id, value) {
     throw new Error('Card ID is required');
   }
 
+  assertCardId(id);
+
   if (count > 0) {
+    if (!inventory.counts[id] && Object.keys(inventory.counts).length >= MAX_INVENTORY_CARDS) {
+      throw new Error('Inventory is too large');
+    }
     inventory.counts[id] = count;
   } else {
     delete inventory.counts[id];

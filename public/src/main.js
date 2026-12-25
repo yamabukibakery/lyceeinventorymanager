@@ -173,9 +173,8 @@ async function pollSyncStatus() {
 
 function updateSyncUi(status) {
   if (status.running) {
-    const pageText = status.page ? ` Page ${status.page}.` : '';
-    const newCardsText = typeof status.newCards === 'number' ? ` New cards: ${status.newCards}.` : '';
-    setStatus(`${status.message || 'Syncing...'}${pageText}${newCardsText}`, 'loading');
+    const newCardsText = typeof status.newCards === 'number' ? ` New cards so far: ${status.newCards}.` : '';
+    setStatus(`${status.message || 'Syncing...'}${newCardsText}`, 'loading');
     return;
   }
 
